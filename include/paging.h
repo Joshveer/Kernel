@@ -8,6 +8,7 @@
 #define PAGE_WRITABLE (1 << 1)
 #define PAGE_USER (1 << 2)
 
+// Just definitions for the paging functions
 void paging_init(void);
 void paging_map_page(uint32_t virtual, uint32_t physical, uint32_t flags);
 void paging_unmap_page(uint32_t virtual);
