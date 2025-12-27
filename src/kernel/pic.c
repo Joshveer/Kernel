@@ -20,7 +20,7 @@ void pic_remap(int offset1, int offset2) {
     outb(PIC2_DATA, 2);
     outb(PIC1_DATA, PIC_ICW4_8086);
     outb(PIC2_DATA, PIC_ICW4_8086);
-    outb(PIC1_DATA, 0xFD);
+    outb(PIC1_DATA, 0xFC);
     outb(PIC2_DATA, 0xFF);
 }
 

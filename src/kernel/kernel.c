@@ -4,6 +4,9 @@
 #include "idt.h"
 #include "pic.h"
 #include "keyboard.h"
+#include "timer.h"
+#include "heap.h"
+#include "paging.h"
 
 #define VGA_WIDTH  80
 #define VGA_HEIGHT 25
@@ -124,6 +127,9 @@ void kernel_main(void) {
     gdt_init();
     idt_init();
     pic_remap(32, 40);
+    paging_init();
+    heap_init();
+    timer_init();
     keyboard_init();
     __asm__ __volatile__("sti");
     terminal_writestring("Kernel Started. Type 'help' for commands.\n");

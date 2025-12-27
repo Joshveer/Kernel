@@ -2,11 +2,17 @@
 #include "isr.h"
 #include "keyboard.h"
 #include "pic.h"
+#include "timer.h"
 
 extern void terminal_writestring(const char* data);
 
 void isr_handler(registers_t* regs) {
     if (regs->int_no >= 32 && regs->int_no <= 47) {
+        if (regs->int_no == 32) {
+            timer_handler();
+            pic_send_eoi(0);
+            return;
+        }
         if (regs->int_no == 33) {
             keyboard_handler();
             return;

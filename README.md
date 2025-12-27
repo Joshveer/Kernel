@@ -1,125 +1,60 @@
 # 32-bit x86 Monolithic Kernel
 
-32-bit x86 monolithic kernel implementing Multiboot v1, segmented memory model, interrupt handling, VGA text mode, and PS/2 keyboard input.
+32-bit x86 monolithic kernel implementing Multiboot v1, segmented memory model, interrupt handling, VGA text mode, PS/2 keyboard input, PIT timer, heap allocator, and paging.
 
 ## Architecture
 
 ### Boot Process
 
-The kernel boots via Multiboot v1. The bootloader (`src/boot/boot.s`) provides:
-- Multiboot header (magic 0x1BADB002, flags, checksum)
-- 16KB stack allocation in BSS
-- Stack pointer initialization at `stack_top`
-- Disables interrupts (`cli`) before kernel entry
-- Passes Multiboot info structure pointer in EBX and magic in EAX to `kernel_main`
-
-Entry point is `start` at 0x100000 (1MB) as specified in `linker.ld`. The linker script places `.text` at 0x100000, `.data` and `.bss` following, with 4KB alignment.
+Multiboot v1 bootloader provides header, 16KB stack, and passes Multiboot info to `kernel_main` at entry point 0x100000.
 
 ### Memory Segmentation
 
-GDT provides flat memory model with 4GB segments:
+GDT provides flat 4GB memory model:
 - Null descriptor (index 0)
-- Kernel code (0x08): base 0x00000000, limit 0xFFFFFFFF, ring 0, executable, readable
-- Kernel data (0x10): base 0x00000000, limit 0xFFFFFFFF, ring 0, writable
-- User code (0x18): base 0x00000000, limit 0xFFFFFFFF, ring 3, executable, readable
-- User data (0x20): base 0x00000000, limit 0xFFFFFFFF, ring 3, writable
+- Kernel code (0x08): ring 0, executable, readable
+- Kernel data (0x10): ring 0, writable
+- User code (0x18): ring 3, executable, readable
+- User data (0x20): ring 3, writable
 
-All segments use 4KB granularity and 32-bit mode. GDT is loaded via `lgdt` in `gdt_flush.s`, followed by far jump to reload CS and segment register updates for DS, ES, FS, GS, SS.
+All segments use 4KB granularity, 32-bit mode. Loaded via `lgdt` with far jump to reload CS.
 
 ### Interrupt Handling
 
-IDT contains 256 entries. CPU exceptions (0-31) are registered with interrupt gates:
-- Exceptions 8, 10-14, 17 push error codes; others push 0 for stack consistency
-- ISR stubs in `isr.s` use macros `ISR_NOERRCODE` and `ISR_ERRCODE` to handle both cases
-- Common stub (`isr_common_stub`) saves all registers via `pusha`, switches to kernel data segments (0x10), pushes ESP as `registers_t*`, calls `isr_handler`, restores segments, pops registers, and executes `iret`
+IDT contains 256 entries. CPU exceptions (0-31) registered with interrupt gates. Exceptions 8, 10-14, 17 push error codes; others push 0. ISR stubs use macros for consistent stack frames. Common stub saves registers, switches to kernel segments, calls `isr_handler`, restores state, executes `iret`.
 
-Hardware interrupts (IRQs) are mapped to ISRs 32-47 after PIC remapping:
-- IRQ 0-7 → ISR 32-39 (Master PIC)
-- IRQ 8-15 → ISR 40-47 (Slave PIC)
+Hardware interrupts (IRQs) mapped to ISRs 32-47 after PIC remapping (master 32, slave 40). PIC initialized with ICW1-4 sequence. IRQ 0 (timer) and IRQ 1 (keyboard) unmasked.
 
-PIC remapping moves interrupts from 0x00-0x0F to 0x20-0x2F to avoid conflict with CPU exceptions. Initialization sequence:
-1. ICW1: initialization command to both PICs
-2. ICW2: interrupt vector offsets (32 for master, 40 for slave)
-3. ICW3: cascade configuration (master IRQ2, slave ID 2)
-4. ICW4: 8086 mode
-5. Mask all IRQs except keyboard (IRQ 1)
+### Paging
 
-EOI is sent to appropriate PIC(s) after interrupt handling. IRQ 1 (keyboard) is unmasked; others remain masked.
+32-bit paging enabled with identity mapping for first 4MB. Page directory at aligned address, first page table maps kernel code/data. Paging enabled via CR0 bit 31. Functions provided for mapping/unmapping pages, querying physical addresses, and allocating/freeing pages.
 
 ### VGA Text Mode
 
-VGA text mode driver operates at 0xB8000 (memory-mapped I/O). Each character is 16 bits: low byte is ASCII, high byte is color attribute (4-bit foreground, 4-bit background).
-
-Terminal state:
-- 80x25 character grid
-- Current position: `terminal_row`, `terminal_column`
-- Color: light grey on black (0x07)
-- Hardware cursor disabled via VGA register 0x3D4/0x3D5
-
-Functions:
-- `terminal_putchar`: handles newline, carriage return, tab, wraps at screen edges
-- `terminal_writestring`: writes null-terminated string
-- `terminal_backspace`: moves cursor back, clears character
-- `terminal_clear`: fills screen with spaces
+Memory-mapped I/O at 0xB8000. 80x25 grid, each character 16 bits (ASCII + color). Hardware cursor disabled. Functions handle newline, carriage return, tab, wrapping, backspace, and screen clearing.
 
 ### Keyboard Driver
 
-PS/2 keyboard driver uses polling. `keyboard_poll()` checks status port 0x64 bit 0 (output buffer full). If set, reads scancode from data port 0x60.
+PS/2 keyboard driver uses polling. Checks status port 0x64 bit 0, reads scancode from 0x60. Scancode-to-ASCII lookup table. Input buffered (256 bytes). Backspace removes from buffer and screen. Enter executes command via shell. Initialization sends 0xF4 (Enable Scanning) and flushes pending scancodes.
 
-Scancode processing:
-- Ignores 0xE0 (extended), 0xF0 (break), and scancodes >= 128 (key release)
-- Converts scancode to ASCII via lookup table
-- Backspace (0x08): removes last character from buffer and screen
-- Enter (0x0A): executes command via `shell_execute_command()`, clears buffer
-- Other printable: adds to 256-byte buffer, displays character
+### Timer
 
-Initialization (`keyboard_init()`):
-- Waits for input buffer empty (status bit 1 clear)
-- Sends 0xF4 (Enable Scanning) to keyboard controller
-- Flushes any pending scancodes
+PIT programmed to 100 Hz (10ms intervals). IRQ 0 handler increments tick counter. Functions: `timer_get_ticks()` returns tick count, `timer_sleep(ticks)` sleeps for specified ticks.
 
-Interrupt-driven path exists (`keyboard_handler()`) but kernel uses polling in main loop.
+### Heap Allocator
+
+Free list allocator in region 0x200000-0x300000 (1MB). Functions: `kmalloc(size)` allocates aligned memory, `kfree(ptr)` frees memory. Automatic coalescing of adjacent free blocks. 4-byte alignment.
 
 ### Shell
 
-Command interpreter parses input buffer and executes commands:
-- `help`: lists available commands
-- `clear`: calls `terminal_clear()`
-- `reboot`: triggers keyboard controller reset (port 0x64, command 0xFE)
-- Unknown commands: prints error message
-
-String comparison via `strcmp()`: compares byte-by-byte, returns difference of first differing byte or 0 if equal.
-
-### System Control
-
-Reboot sequence:
-1. Wait for keyboard controller ready (status port 0x64, bit 1 clear)
-2. Send reset command 0xFE to port 0x64
-3. Halt with interrupts disabled
-
-Shutdown function exists but only halts; QEMU must be closed manually.
+Command interpreter parses input buffer: `help` lists commands, `clear` clears screen, `reboot` triggers keyboard controller reset (port 0x64, command 0xFE). Unknown commands print error. String comparison via `strcmp()`.
 
 ## Build System
 
-Makefile uses cross-compiler toolchain:
-- C compiler: `i686-elf-gcc` with flags `-std=gnu99 -ffreestanding -O2 -Wall -Wextra -g`
-- Assembler: `nasm -f elf32`
-- Linker: `i686-elf-ld -T linker.ld -nostdlib`
-
-Source files:
-- C: `src/kernel/*.c` → `build/kernel/*.o`
-- Assembly: `src/boot/*.s`, `src/kernel/*.s` → `build/*/*.o`
-- Final binary: `myos.bin`
-
-Linker script (`linker.ld`):
-- Entry point: `start`
-- `.text` at 0x100000
-- `.data` and `.bss` following with 4KB alignment
-- Exports `start` symbol
+Cross-compiler toolchain: `i686-elf-gcc`, `nasm`, `i686-elf-ld`. Compiler flags: `-std=gnu99 -ffreestanding -O2 -Wall -Wextra`. Linker script loads kernel at 0x100000, exports `start` symbol.
 
 ## Execution
 
-Run with QEMU:
 ```bash
 make
 qemu-system-i386 -kernel myos.bin
